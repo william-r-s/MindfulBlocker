@@ -26,6 +26,14 @@
         ],
         "persistent": true
     },
+    "content_scripts": [
+        {
+            "matches": ["<all_urls>"],
+            "js": ["historyMonitor.js"],
+            "run_at": "document_start",
+            "all_frames": false
+        }
+    ],
     "browser_action": {
         "default_title": "Mindful Access Settings"
     },

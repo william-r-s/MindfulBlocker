@@ -319,7 +319,7 @@ browser.storage.onChanged.addListener((changes, areaName) => {
 });
 
 // Single message listener for Claude API and bypass management
-browser.runtime.onMessage.addListener(async (message) => {
+browser.runtime.onMessage.addListener(async (message, sender) => {
     if (message.type === 'claudeAPI') {
         try {
             // Get the API key directly from storage
@@ -360,6 +360,87 @@ browser.runtime.onMessage.addListener(async (message) => {
         return data.accessHistory?.[message.domain] || [];
     } else if (message.type === 'extractContent') {
         return await extractPageContent(message.tabId, message.url);
+    } else if (message.type === 'historyNavigation') {
+        // Handle client-side navigation (pushState/replaceState)
+        const url = message.url;
+        const tabId = sender.tab?.id;
+
+        if (!tabId) {
+            return { blocked: false };
+        }
+
+        const fullUrl = url.toLowerCase();
+
+        // Find matching block rule
+        const matchingRule = Object.entries(blockedSites).find(([key, data]) => {
+            return matchesDomain(key, fullUrl);
+        });
+
+        if (!matchingRule) {
+            return { blocked: false };
+        }
+
+        const [ruleKey] = matchingRule;
+
+        if (hasActiveBypass(ruleKey)) {
+            console.log(`History navigation: Active bypass found for ${ruleKey}`);
+            return { blocked: false };
+        }
+
+        console.log(`History navigation: Blocking ${url} (matched rule: ${ruleKey})`);
+
+        try {
+            // Extract content
+            let extractedContent;
+            try {
+                const response = await fetch(url);
+                const text = await response.text();
+
+                const data = await storageHelper.get(['enableContentExtraction']);
+                const showPageContent = data.enableContentExtraction !== undefined ? data.enableContentExtraction : true;
+
+                if (!showPageContent) {
+                    extractedContent = {
+                        title: 'Content Hidden',
+                        content: 'Page content is intentionally hidden from LLM per user settings.',
+                        type: 'hidden'
+                    };
+                } else {
+                    const extractor = window.getExtractor(url);
+                    extractedContent = await extractor.extract(url);
+                }
+            } catch (extractError) {
+                console.error('Content extraction failed:', extractError);
+                extractedContent = {
+                    title: 'Extraction failed',
+                    content: 'Could not extract content from this page.',
+                    type: 'error'
+                };
+            }
+
+            await storageHelper.set({
+                tempExtractedContent: {
+                    url: url,
+                    domain: ruleKey,
+                    timestamp: Date.now(),
+                    extractedContent: extractedContent
+                }
+            });
+
+            const conversationUrl = browser.runtime.getURL("pages/conversation.html") +
+                `?domain=${encodeURIComponent(ruleKey)}` +
+                `${blockedSites[ruleKey]?.reason ? `&reason=${encodeURIComponent(blockedSites[ruleKey].reason)}` : ''}` +
+                `&url=${encodeURIComponent(url)}`;
+
+            await browser.tabs.update(tabId, {
+                url: conversationUrl
+            });
+
+            return { blocked: true };
+        } catch (error) {
+            console.error("History navigation handling failed:", error);
+            return { blocked: false };
+        }
     }
 });
 
